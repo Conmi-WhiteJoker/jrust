@@ -70,7 +70,10 @@
 
 - **JR-E21** String 方法只做语义等价换名：`length()` → `chars().count()`（按字符而非字节）、
   `isEmpty/equals/toString/startsWith/endsWith/contains/toUpperCase/toLowerCase/trim` 一一对应。
-  **不映射**并报 `JR6004` + 建议 `raw`：`substring` / `charAt` / `split` / `replace` / `indexOf`。
+  v2.3 起扩展（**按 Java 的 UTF-16 码元语义**，实现用 `encode_utf16()`）：
+  `charAt(i)` / `substring(a[,b])` / `indexOf(s)` 的下标与计数都以码元为单位；
+  `replace(a,b)` 为字面量全量替换；`split(sep)` 只接受不含正则元字符（`\.^$|?*+()[]{}`）的非空字面量分隔符，
+  并按 Java 规则去掉尾部空串。上述之外的 String 方法仍报 `JR6004` + 建议 `raw`。
 - **JR-T17** String / List / Map / Set 的方法白名单必须与 codegen 映射表、`infer_type` 返回类型表一致。
 
 ### 2.5 外部类型 = 显式不可知
@@ -121,8 +124,8 @@
 | 编号 | 判据 | 验证方式 | 状态 |
 |---|---|---|---|
 | V2-A1 | 类型错误在 `check` 阶段报出，不依赖 rustc 兜底 | 12 个 `neg_*` 负向夹具 + `l1_cases.sh` | ✅ |
-| V2-A2 | 既有产物零漂移 | `tests/snapshot.sh --check`（125 项） | ✅ |
-| V2-A3 | 解释执行与编译产物行为一致 | `tests/interp_parity.sh`（examples 15 + L1 40） | ✅ |
+| V2-A2 | 既有产物零漂移 | `tests/snapshot.sh --check`（128 项） | ✅ |
+| V2-A3 | 解释执行与编译产物行为一致 | `tests/interp_parity.sh`（examples 15 + L1 43） | ✅ |
 | V2-A4 | 附录 A 覆盖率盘点可执行且进入验收 | `tests/coverage_audit.sh`（58 项），`verify.sh` 第 11 步 + CI stable 作业 | ✅ v1.49 |
 | V2-A5 | 双轨机制可用，`map.get` 按 §3 切换 | `JR9xxx` 警告 + 迁移用例 | ✅ v1.46 双轨机制（`JR9001` + `run_deprecated` + 变异验证）；v1.48 语义已切换，`ok_map_get_option` 锁定 `get`/`getOrNull` 产物一致且无 `.unwrap()` |
 | V2-A6 | CI 覆盖 rustc 基线 1.85 与最新 stable | `.github/workflows/ci.yml` | ✅ v1.37 |

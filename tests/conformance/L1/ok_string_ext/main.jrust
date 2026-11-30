@@ -1,0 +1,22 @@
+// String 扩展方法（JR-E21）：charAt / substring / indexOf / replace / split。
+// Java 的下标与长度单位是 UTF-16 码元，jrust 用 encode_utf16 对齐该语义。
+public class Main {
+    public static void main(String[] args) {
+        String s = "Hello,世界";
+        println(s.charAt(0));
+        println(s.charAt(6));
+        println(s.substring(0, 5));
+        println(s.substring(6));
+        println(s.indexOf("世界"));
+        println(s.indexOf("zzz"));
+
+        // replace 为字面量全量替换，与 Java 一致。
+        println("a-b-c".replace("-", "+"));
+
+        // split 按 Java 规则去掉尾部的空串。
+        String[] parts = "a,b,c,,".split(",");
+        println(parts.size());
+        println(parts[1]);
+        println(parts[2]);
+    }
+}

@@ -993,6 +993,14 @@ run_ok ok_pick_lifetime
 run_ok ok_override_ref
 # 缺口 6：闭包按引用捕获 this 字段与局部变量，外层变量仍可用（rustc 真实编译运行）。
 run_ok ok_closure_capture
+# String 扩展（UTF-16 语义）、Map remove/putIfAbsent、迭代器链扩展。
+run_ok ok_string_ext
+run_ok ok_map_ext
+run_ok ok_iter_ext
+run_build_has ok_string_ext 'encode_utf16'
+run_build_has ok_string_ext 'if __jr_v.len() > 1'
+run_build_has ok_map_ext 'let _ = {'
+run_build_has ok_iter_ext 'take((2)'
 run_closure
 run_build_has ok_spawn 'tokio::spawn(async move {'
 # Stage E：捕获的局部变量在 spawn 前 clone（Copy 标量不 clone），外层仍可用。

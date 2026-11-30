@@ -3,7 +3,7 @@ public class Main {
     public static void main(String[] args) {
         List<Integer> xs = new ArrayList<Integer>();
         xs.add(1);
-        List<Integer> ys = xs.stream().sorted().collectList();
+        List<Integer> ys = xs.stream().distinct().collectList();
         println(ys.size());
     }
 }

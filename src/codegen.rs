@@ -2873,7 +2873,13 @@ impl<'a> Codegen<'a> {
                 self.cur_line = *line;
                 self.marker(*line);
                 let e = self.gen_expr(expr, env, None);
-                self.emit(&format!("{};", e));
+                // `Option` 带 `#[must_use]`：把 `m.remove(k);` / `m.get(k);` 这类
+                // 丢弃可空值的语句生成成 `let _ = …;`，保证 `-D warnings` 仍可通过（JR-G9）。
+                if matches!(self.infer_type(expr, env), Some(Type::Nullable(_))) {
+                    self.emit(&format!("let _ = {};", e));
+                } else {
+                    self.emit(&format!("{};", e));
+                }
             }
             Stmt::Return { value, line } => {
                 self.cur_line = *line;
@@ -3818,7 +3824,19 @@ impl<'a> Codegen<'a> {
 
     /// 迭代器链白名单（JR-E18）。
     fn is_iter_step(name: &str) -> bool {
-        matches!(name, "map" | "filter" | "collectList")
+        matches!(
+            name,
+            "map" | "filter" | "collectList" | "sorted" | "limit" | "skip" | "count"
+                | "anyMatch" | "allMatch" | "forEach"
+        )
+    }
+
+    /// 消费迭代器、返回非迭代器结果的终点方法。
+    fn is_iter_terminal(name: &str) -> bool {
+        matches!(
+            name,
+            "collectList" | "count" | "anyMatch" | "allMatch" | "forEach"
+        )
     }
 
     /// `e` 是否是 `x.stream()....` 链（基座或中间步骤）。
@@ -3829,9 +3847,9 @@ impl<'a> Codegen<'a> {
                 name,
                 ..
             } => {
-                // `collectList()` 是迭代器链的**终点**：它返回普通 `List`，
-                // 其后的 `.get()` / `.size()` 应走普通 List 方法，不再算链上步骤。
-                if name == "collectList" {
+                // `collectList()` 等终点返回普通值，其后的方法应走普通方法映射，
+                // 不再算链上步骤。
+                if Self::is_iter_terminal(name) {
                     return false;
                 }
                 name == "stream" || Self::is_iter_step(name) || Self::is_iter_chain(inner)
@@ -3896,6 +3914,26 @@ impl<'a> Codegen<'a> {
         Some(base_elem)
     }
 
+    /// 把「值语义」的 Java 谓词闭包适配到 Rust 迭代器（谓词收到 `&Item`）。
+    ///
+    /// `filter` / `any` / `all` 的闭包参数都是 `&Item`，直接透传会让 `v > 2`
+    /// 这类比较因 `&i32` 与 `i32` 类型不匹配而编译失败。这里生成
+    /// `|__jr_ref| { let v = (*__jr_ref).clone(); <body> }`，还原 Java 的值语义。
+    fn gen_pred_closure(&mut self, a: &Expr, env: &mut Env) -> String {
+        if let Expr::Closure { params, body } = strip_parens_expr(a) {
+            if params.len() == 1 {
+                let p = &params[0];
+                let b = self.gen_expr(body, env, None);
+                let bind = match &p.ty {
+                    Some(t) => format!("let {}: {} = (*__jr_ref).clone();", p.name, self.rust_type(t)),
+                    None => format!("let {} = (*__jr_ref).clone();", p.name),
+                };
+                return format!("|__jr_ref| {{ {} {} }}", bind, b);
+            }
+        }
+        self.gen_expr(a, env, None)
+    }
+
     /// 生成迭代器链的一步（JR-E18）：`map` / `filter` 透传，`collectList` 收集成 `Vec`。
     fn gen_iter_step(
         &mut self,
@@ -3914,15 +3952,74 @@ impl<'a> Codegen<'a> {
                     );
                     return format!("{}.{}()", base, name);
                 }
-                let f = self.gen_expr(&args[0], env, None);
+                // `filter` 的谓词收到的是 `&Item`；Java 闭包形参是值。
+                // 统一解引用克隆，使 `v > 2` 这类比较与 Java 一致（JR-E18 加固）。
+                let f = if name == "filter" {
+                    self.gen_pred_closure(&args[0], env)
+                } else {
+                    self.gen_expr(&args[0], env, None)
+                };
                 format!("{}.{}({})", base, name, f)
             }
             "collectList" => format!("{}.collect::<Vec<_>>()", base),
+            // v2.3 扩展：惰性中间步骤直接对应 Rust 迭代器适配器。
+            "limit" | "skip" => {
+                if args.len() != 1 {
+                    self.err(
+                        format!("`{}` 需要一个整数参数", name),
+                        format!("例如 `xs.stream().{}(2)`。", name),
+                    );
+                    return format!("{}.{}()", base, name);
+                }
+                let n = self.gen_expr(&args[0], env, Some(&Type::Int));
+                // Java `limit` 对应 Rust `take`。
+                let rn = if name == "limit" { "take" } else { "skip" };
+                format!("{}.{}(({}) as usize)", base, rn, n)
+            }
+            // `sorted()` 的 Java 语义是「按自然序排序后继续流」，必须物化：
+            // 先收集成 Vec 排序，再 `into_iter()` 回到迭代器。
+            "sorted" => {
+                if !args.is_empty() {
+                    self.err(
+                        "sorted 目前只支持自然序",
+                        "`xs.stream().sorted()` 按自然序排序；自定义比较器暂不支持。",
+                    );
+                }
+                format!(
+                    "{{ let mut __jr_v = {}.collect::<Vec<_>>(); __jr_v.sort(); __jr_v.into_iter() }}",
+                    base
+                )
+            }
+            "count" => format!("{}.count() as i64", base),
+            "anyMatch" => {
+                if args.len() != 1 {
+                    self.err("anyMatch 需要一个谓词闭包", "例如 `xs.stream().anyMatch(x -> x > 3)`。");
+                    return format!("{}.any(|_| false)", base);
+                }
+                let f = self.gen_expr(&args[0], env, None);
+                format!("{}.any({})", base, f)
+            }
+            "allMatch" => {
+                if args.len() != 1 {
+                    self.err("allMatch 需要一个谓词闭包", "例如 `xs.stream().allMatch(x -> x > 0)`。");
+                    return format!("{}.all(|_| true)", base);
+                }
+                let f = self.gen_expr(&args[0], env, None);
+                format!("{}.all({})", base, f)
+            }
+            "forEach" => {
+                if args.len() != 1 {
+                    self.err("forEach 需要一个闭包", "例如 `xs.stream().forEach(x -> println(x))`。");
+                    return format!("{}.for_each(|_| ())", base);
+                }
+                let f = self.gen_expr(&args[0], env, None);
+                format!("{}.for_each({})", base, f)
+            }
             other => {
                 self.err_code(
                     "JR3017",
                     format!("迭代器链不支持方法 `{}`", other),
-                    "MVP 白名单：stream / map / filter / collectList。",
+                    "白名单：stream / map / filter / sorted / limit / skip / collectList / count / anyMatch / allMatch / forEach。",
                 );
                 format!("{}.{}()", base, other)
             }
@@ -3950,6 +4047,171 @@ impl<'a> Codegen<'a> {
                     m.params.iter().map(|p| p.ty.clone()).collect(),
                 )
             })
+    }
+
+    /// 实参是否是 `char`（字面量或可推断为 `char` 的变量）。
+    fn arg_is_char(&self, a: &Expr, env: &Env) -> bool {
+        matches!(strip_parens_expr(a), Expr::Char(_))
+            || matches!(self.infer_type(a, env), Some(Type::Char))
+    }
+
+    /// String 扩展方法（v2.3 / JR-E21 扩展）。
+    ///
+    /// Java 的 `charAt` / `substring` / `indexOf` 下标单位是 **UTF-16 码元**，
+    /// 而不是 Unicode 标量值或字节。这里统一先 `encode_utf16()`，再按码元切片/查找，
+    /// 因此 BMP 文本（含中文）与 Java 结果完全一致；含补充平面字符（emoji 等）时
+    /// 下标也与 Java 对齐，唯一不可表达的边界是「切在代理对中间」——Rust 的 `String`
+    /// 无法保存孤立代理项，此时用 `from_utf16_lossy` 得到 U+FFFD（不 panic）。
+    fn gen_string_ext(
+        &mut self,
+        recv: &Expr,
+        name: &str,
+        args: &[Expr],
+        env: &mut Env,
+    ) -> String {
+        let r = self.gen_expr(recv, env, None);
+        // 转成可以安全参与 `encode_utf16()` 的表达式：char 先 `to_string()`。
+        let as_text = |this: &mut Self, a: &Expr, env: &mut Env| -> String {
+            if this.arg_is_char(a, env) {
+                let raw = this.gen_expr(a, env, None);
+                format!("({}).to_string()", raw)
+            } else {
+                this.gen_expr(a, env, None)
+            }
+        };
+        match name {
+            "charAt" => {
+                if args.len() != 1 {
+                    self.err("charAt 需要一个下标", "例如 `s.charAt(0)`。");
+                }
+                let i = args
+                    .first()
+                    .map(|a| self.gen_expr(a, env, Some(&Type::Int)))
+                    .unwrap_or_else(|| "0".to_string());
+                format!(
+                    "({}).encode_utf16().nth(({}) as usize).and_then(|__jr_c| char::from_u32(__jr_c as u32)).unwrap()",
+                    r, i
+                )
+            }
+            "substring" => {
+                if args.is_empty() || args.len() > 2 {
+                    self.err(
+                        "substring 需要 1~2 个下标",
+                        "例如 `s.substring(1)` 或 `s.substring(1, 3)`（左闭右开，按 UTF-16 码元）。",
+                    );
+                }
+                let a = self
+                    .gen_expr(&args[0], env, Some(&Type::Int));
+                if args.len() == 1 {
+                    format!(
+                        "{{ let __jr_u: Vec<u16> = ({0}).encode_utf16().collect(); \
+                         let __jr_a: usize = ({1}) as usize; \
+                         String::from_utf16_lossy(&__jr_u[__jr_a..]) }}",
+                        r, a
+                    )
+                } else {
+                    let b = self.gen_expr(&args[1], env, Some(&Type::Int));
+                    format!(
+                        "{{ let __jr_u: Vec<u16> = ({0}).encode_utf16().collect(); \
+                         let __jr_a: usize = ({1}) as usize; \
+                         let __jr_b: usize = ({2}) as usize; \
+                         String::from_utf16_lossy(&__jr_u[__jr_a..__jr_b]) }}",
+                        r, a, b
+                    )
+                }
+            }
+            "indexOf" => {
+                if args.len() != 1 {
+                    self.err("indexOf 需要一个子串", "例如 `s.indexOf(\"ll\")`。");
+                }
+                let needle = args
+                    .first()
+                    .map(|a| as_text(self, a, env))
+                    .unwrap_or_else(|| "\"\"".to_string());
+                format!(
+                    "{{ let __jr_h: Vec<u16> = ({0}).encode_utf16().collect(); \
+                     let __jr_n: Vec<u16> = ({1}).encode_utf16().collect(); \
+                     let __jr_nl: usize = __jr_n.len(); \
+                     if __jr_nl == 0 {{ 0 }} else {{ \
+                     __jr_h.windows(__jr_nl).position(|__jr_w| __jr_w == &__jr_n[..]) \
+                     .map(|__jr_i| __jr_i as i32).unwrap_or(-1) }} }}",
+                    r, needle
+                )
+            }
+            "replace" => {
+                if args.len() != 2 {
+                    self.err(
+                        "replace 需要「被替换」和「替换为」两个参数",
+                        "例如 `s.replace(\"a\", \"b\")`（字面量替换，与 Java 的 replace 一致）。",
+                    );
+                }
+                // Java `String.replace(CharSequence, CharSequence)` 是**字面量**全量替换，
+                // 与 Rust `str::replace` 语义一致（正则替换对应 `replaceAll`，不支持）。
+                let from = args
+                    .first()
+                    .map(|a| {
+                        if self.arg_is_char(a, env) {
+                            self.gen_expr(a, env, None)
+                        } else {
+                            let raw = self.gen_expr(a, env, None);
+                            format!("&*({})", raw)
+                        }
+                    })
+                    .unwrap_or_else(|| "\"\"".to_string());
+                let to = args
+                    .get(1)
+                    .map(|a| {
+                        let raw = self.gen_expr(a, env, None);
+                        format!("&*(({}).to_string())", raw)
+                    })
+                    .unwrap_or_else(|| "\"\"".to_string());
+                format!("({}).replace({}, {})", r, from, to)
+            }
+            "split" => {
+                // Java 的 split 收**正则**；这里只支持不含正则元字符的字面量分隔符，
+                // 其余情况显式报错并建议 raw（JR-G4：绝不把正则静默当字面量）。
+                let sep = args.first().map(strip_parens_expr);
+                let mut bad = None;
+                if args.len() != 1 {
+                    bad = Some("split 需要一个分隔符".to_string());
+                } else {
+                    match sep {
+                        Some(Expr::Str(s)) => {
+                            if s.is_empty() {
+                                bad = Some("split 不支持空分隔符".to_string());
+                            } else if s.chars().any(|c| "\\.^$|?*+()[]{}".contains(c)) {
+                                bad = Some(format!("`{}` 含正则元字符", s));
+                            }
+                        }
+                        _ => {
+                            bad = Some("分隔符不是字符串字面量".to_string());
+                        }
+                    }
+                }
+                if let Some(why) = bad {
+                    self.err_code(
+                        "JR6004",
+                        format!("split 不支持该分隔符：{}", why),
+                        "jrust 的 split 只支持**不含正则元字符**的字符串字面量分隔符（按字面量切分，并去掉尾部空串，与 Java 一致）；需要正则时用 raw 写 Rust 代码。",
+                    );
+                    return format!("({}).to_string()", r);
+                }
+                let sep_expr = self.gen_expr(&args[0], env, None);
+                format!(
+                    "{{ let mut __jr_v: Vec<String> = ({0}).split({1}).map(|__jr_p| __jr_p.to_string()).collect(); \
+                     if __jr_v.len() > 1 {{ while __jr_v.last().map_or(false, |__jr_s| __jr_s.is_empty()) {{ __jr_v.pop(); }} }} \
+                     __jr_v }}",
+                    r, sep_expr
+                )
+            }
+            other => {
+                self.err(
+                    format!("String 没有方法 `{}`", other),
+                    "可用方法见提示清单；复杂字符串处理用 raw。",
+                );
+                r
+            }
+        }
     }
 
     fn gen_call(
@@ -4201,10 +4463,40 @@ impl<'a> Codegen<'a> {
                     let k = self.gen_map_key(args.first(), k_ty, env);
                     return format!("{}.contains_key({})", r, k);
                 }
+                // 2.0 起 Map 的「可能缺失」类操作统一返回 `Option<V>`（与 get 一致）：
+                // `remove` 返回被移除的值（缺失为 None），`putIfAbsent` 返回旧值（缺失为 None）。
+                "remove" => {
+                    if args.len() != 1 {
+                        self.err("remove 需要一个键", "例如 `m.remove(\"a\")`。");
+                    }
+                    let k = self.gen_map_key(args.first(), k_ty, env);
+                    return format!("{}.remove({})", r, k);
+                }
+                "putIfAbsent" => {
+                    if args.len() != 2 {
+                        self.err(
+                            "putIfAbsent 需要键和值两个参数",
+                            "例如 `m.putIfAbsent(\"a\", 1)`；返回旧值 `Option<V>`（缺失为 None）。",
+                        );
+                    }
+                    let k = args
+                        .first()
+                        .map(|a| self.gen_owned_arg(a, k_ty, env))
+                        .unwrap_or_default();
+                    let v = args
+                        .get(1)
+                        .map(|a| self.gen_owned_arg(a, v_ty, env))
+                        .unwrap_or_default();
+                    return format!(
+                        "{{ let __jr_k = {k}; let __jr_v = {v}; \
+                         if let Some(__jr_old) = {r}.get(&__jr_k).cloned() {{ Some(__jr_old) }} \
+                         else {{ {r}.insert(__jr_k, __jr_v); None }} }}"
+                    );
+                }
                 other => {
                     self.err(
                         format!("Map 没有方法 `{}`", other),
-                        "MVP 支持 put / get / getOrNull / size / containsKey / isEmpty。",
+                        "MVP 支持 put / get / getOrNull / putIfAbsent / remove / size / containsKey / isEmpty。",
                     );
                     return format!("{}.{}()", r, other);
                 }
@@ -4226,6 +4518,25 @@ impl<'a> Codegen<'a> {
             Some(Type::List(inner) | Type::Array(inner)) => Some((**inner).clone()),
             _ => None,
         };
+        // 字符串字面量接收者（`"".isEmpty()`）没有静态类型（infer_type 返回 None），
+        // 但语义上就是 `&str`，应与 `String` 变量共享同一套方法映射。
+        let is_string = matches!(recv_ty, Some(Type::String))
+            || recv
+                .as_deref()
+                .is_some_and(|r| matches!(strip_parens_expr(r), Expr::Str(_)));
+
+        // 需要按 UTF-16 码元实现的方法（v2.3 / JR-E21 扩展）单独处理，
+        // 必须在通用实参生成之前分流，避免实参被重复生成。
+        if is_string
+            && matches!(
+                name,
+                "charAt" | "substring" | "indexOf" | "replace" | "split"
+            )
+        {
+            let r = recv.as_deref().unwrap();
+            return self.gen_string_ext(r, name, args, env);
+        }
+
         let param_types = self.call_param_types(recv, name, env);
         let sig = self.call_sig(recv, name, env);
 
@@ -4305,10 +4616,6 @@ impl<'a> Codegen<'a> {
 
         // 字符串字面量接收者（`"".isEmpty()`）没有静态类型（infer_type 返回 None），
         // 但语义上就是 `&str`，应与 `String` 变量共享同一套方法映射。
-        let is_string = matches!(recv_ty, Some(Type::String))
-            || recv
-                .as_deref()
-                .is_some_and(|r| matches!(strip_parens_expr(r), Expr::Str(_)));
         // String 方法的 Java → Rust 映射（阶段 D / JR-E21）。
         //
         // **只做语义等价的映射**（JR-G4：不得静默改变语义）：
@@ -4317,10 +4624,8 @@ impl<'a> Codegen<'a> {
         // - `trim` → `trim()`（Rust 去 Unicode 空白，Java 去 <= U+0020；常见场景等价）；
         // - `toUpperCase` / `toLowerCase` → `to_uppercase` / `to_lowercase`（同为 Unicode 感知）。
         //
-        // **不映射**（语义有实质差异，报 JR6004 并建议用 raw）：
-        // - `substring(a, b)` / `charAt(i)`：Java 按 UTF-16 码元、Rust 按字节，非 ASCII 会 panic；
-        // - `split` / `replace`：Java 收正则、Rust 收字面量；
-        // - `indexOf`：Java 找不到返回 `-1`，Rust 的 `find` 返回 `Option<usize>`，语义不同。
+        // v2.3 起 `charAt` / `substring` / `indexOf` / `replace` / `split` 也映射，
+        // 由 `gen_string_ext` 按 Java 的 **UTF-16 码元**语义生成（见该函数注释）。
         let string_map = match name {
             "length" => Some("len"),
             "isEmpty" => Some("is_empty"),
@@ -4597,8 +4902,22 @@ impl<'a> Codegen<'a> {
                     }
                 }
                 if let Some(Type::Map(_, v)) = &recv_ty {
-                    if name.as_str() == "getOrNull" {
+                    if name.as_str() == "getOrNull"
+                        || name.as_str() == "remove"
+                        || name.as_str() == "putIfAbsent"
+                    {
                         return Some(Type::Nullable(v.clone()));
+                    }
+                }
+                // 迭代器链终点的返回类型（v2.3 / JR-E18 扩展）。
+                if let Some(r) = recv.as_deref() {
+                    if Self::is_iter_chain(r) {
+                        match name.as_str() {
+                            "count" => return Some(Type::Long),
+                            "anyMatch" | "allMatch" => return Some(Type::Boolean),
+                            "forEach" => return Some(Type::Void),
+                            _ => {}
+                        }
                     }
                 }
                 // String 方法的返回类型（阶段 D / JR-E21）：链式调用 `s.trim().toLowerCase()`
@@ -4612,6 +4931,10 @@ impl<'a> Codegen<'a> {
                         "trim" | "toUpperCase" | "toLowerCase" | "toString" => {
                             return Some(Type::String)
                         }
+                        "substring" | "replace" => return Some(Type::String),
+                        "charAt" => return Some(Type::Char),
+                        "indexOf" => return Some(Type::Int),
+                        "split" => return Some(Type::Array(Box::new(Type::String))),
                         _ => {}
                     }
                 }
@@ -4889,10 +5212,20 @@ fn builtin_method_list(kind: &str) -> String {
     let names: &[&str] = match kind {
         "String" => &[
             "length", "isEmpty", "equals", "startsWith", "endsWith", "contains",
-            "toUpperCase", "toLowerCase", "trim", "toString",
+            "toUpperCase", "toLowerCase", "trim", "toString", "charAt", "substring",
+            "indexOf", "replace", "split",
         ],
         "List" => &["add", "size", "get", "isEmpty", "stream", "mutable", "length"],
-        "Map" => &["put", "get", "getOrNull", "size", "containsKey", "isEmpty"],
+        "Map" => &[
+            "put",
+            "get",
+            "getOrNull",
+            "putIfAbsent",
+            "remove",
+            "size",
+            "containsKey",
+            "isEmpty",
+        ],
         _ => &["add", "contains", "remove", "size", "isEmpty"],
     };
     names
@@ -4931,6 +5264,11 @@ fn builtin_method_known(kind: &str, name: &str) -> bool {
             "toLowerCase",
             "trim",
             "toString",
+            "charAt",
+            "substring",
+            "indexOf",
+            "replace",
+            "split",
         ],
         "List" => &[
             "add",
@@ -4941,7 +5279,16 @@ fn builtin_method_known(kind: &str, name: &str) -> bool {
             "mutable",
             "length",
         ],
-        "Map" => &["put", "get", "getOrNull", "size", "containsKey", "isEmpty"],
+        "Map" => &[
+            "put",
+            "get",
+            "getOrNull",
+            "putIfAbsent",
+            "remove",
+            "size",
+            "containsKey",
+            "isEmpty",
+        ],
         "Set" => &["add", "contains", "remove", "size", "isEmpty"],
         _ => return true,
     };

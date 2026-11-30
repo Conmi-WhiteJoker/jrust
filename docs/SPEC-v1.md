@@ -303,9 +303,10 @@ Java 的对象参数语义是「引用的按值传递」，直接映射为 Rust 
   | `toUpperCase` / `toLowerCase` | `to_uppercase` / `to_lowercase` | 同为 Unicode 感知 |
   | `trim()` | `trim()` | Rust 去 Unicode 空白、Java 去 <= U+0020 |
 
-  **不映射**（语义有实质差异，报 `JR6004` 并建议 `raw`）：`substring` / `charAt`
-  （UTF-16 码元 vs 字节）、`split` / `replace`（正则 vs 字面量）、`indexOf`
-  （返回 `int` vs `Option<usize>`）。
+  **v2.3 起扩展映射**（用 `encode_utf16()` 对齐 Java 的 UTF-16 码元语义）：
+  `charAt(i)` / `substring(a[,b])` / `indexOf(s)` 按码元下标与计数；`replace(a,b)` 为字面量全量替换；
+  `split(sep)` 只接受不含正则元字符（`\.^$|?*+()[]{}`）的非空字面量分隔符，并按 Java 规则去掉尾部空串，
+  其余仍报 `JR6004`。扩展映射前这些方法确实不映射（语义有实质差异）。
 - **JR-T17** 内建类型方法白名单：String / List / Map / Set 各有名单，名单外报 `JR6004`。
   白名单必须与 codegen 的映射表、`infer_type` 的返回类型表保持一致。
 
@@ -383,7 +384,7 @@ Java 的对象参数语义是「引用的按值传递」，直接映射为 Rust 
 | （§6） | `i32…u128/isize/usize` | 同名原样输出 | ✅ |
 | JR-L3 | `1_000_000` | `1000000` | ✅ |
 | JR-L6 | `String` / 字符串字面量 | `String`（期望 String 处补 `.to_string()`） | ✅ |
-| JR-E21 | `s.length()` / `isEmpty()` / `trim()` / `toUpperCase()` 等 | `s.chars().count()` / `is_empty()` / `trim()` / `to_uppercase()`；`substring` / `charAt` / `split` / `replace` / `indexOf` 不映射（语义不同，报 `JR6004`） | ✅ |
+| JR-E21 | `s.length()` / `isEmpty()` / `trim()` / `toUpperCase()` 等 | `s.chars().count()` / `is_empty()` / `trim()` / `to_uppercase()`；v2.3 起 `charAt` / `substring` / `indexOf` 按 UTF-16 码元映射，`replace` / `split` 按字面量映射 | ✅ |
 | JR-T10 | 类型位置写未声明的名字 | 报 `JR6001`（拼错）或 `JR6102` warning（纯未知，可能是外部类型） | ✅ |
 | JR-T12 | 调用不存在的方法 | 报 `JR6004` + 拼写建议；内置类型列支持清单 + `raw` 逃生口 | ✅ |
 | JR-T13 | `if (n)`（n 非 bool） | 报 `JR6009` | ✅ |

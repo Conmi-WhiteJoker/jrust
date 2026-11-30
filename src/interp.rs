@@ -1757,6 +1757,67 @@ impl<'a> Interp<'a> {
                     "collectList" => Ok(Value::List(Rc::new(RefCell::new(
                         rc.borrow().iter().map(deep_clone).collect(),
                     )))),
+                    // ---- v2.3 扩展：与 codegen 的 gen_iter_step 对齐 ----
+                    "sorted" => {
+                        let mut items = rc.borrow().clone();
+                        items.sort_by(values_cmp);
+                        Ok(Value::List(Rc::new(RefCell::new(items))))
+                    }
+                    "limit" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError::new(line, "limit 需要一个整数参数"));
+                        }
+                        let nv = self.eval(&args[0])?;
+                        let n = self.as_usize(&nv)?;
+                        Ok(Value::List(Rc::new(RefCell::new(
+                            rc.borrow().iter().take(n).map(deep_clone).collect(),
+                        ))))
+                    }
+                    "skip" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError::new(line, "skip 需要一个整数参数"));
+                        }
+                        let nv = self.eval(&args[0])?;
+                        let n = self.as_usize(&nv)?;
+                        Ok(Value::List(Rc::new(RefCell::new(
+                            rc.borrow().iter().skip(n).map(deep_clone).collect(),
+                        ))))
+                    }
+                    "count" => Ok(Value::Int(rc.borrow().len() as i64)),
+                    "anyMatch" | "allMatch" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError::new(
+                                line,
+                                format!("`{}` 需要一个谓词闭包", name),
+                            ));
+                        }
+                        let items = rc.borrow().clone();
+                        let want_all = name == "allMatch";
+                        let mut result = want_all;
+                        for item in items {
+                            let r = self.call_closure(&args[0], vec![item])?;
+                            let hit = self.as_bool(&r)?;
+                            if want_all && !hit {
+                                result = false;
+                                break;
+                            }
+                            if !want_all && hit {
+                                result = true;
+                                break;
+                            }
+                        }
+                        Ok(Value::Bool(result))
+                    }
+                    "forEach" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError::new(line, "forEach 需要一个闭包参数"));
+                        }
+                        let items = rc.borrow().clone();
+                        for item in items {
+                            self.call_closure(&args[0], vec![item])?;
+                        }
+                        Ok(Value::Unit)
+                    }
                     other => Err(RuntimeError::new(
                         line,
                         format!("List 没有方法 `{}`", other),
@@ -1850,6 +1911,113 @@ impl<'a> Interp<'a> {
                             _ => Err(RuntimeError::new(line, "equals 需要一个字符串参数")),
                         }
                     }
+                    // ---- v2.3 扩展：按 UTF-16 码元，与 codegen 的 gen_string_ext 对齐 ----
+                    "charAt" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError::new(line, "charAt 需要一个下标"));
+                        }
+                        let iv = self.eval(&args[0])?;
+                        let i = self.as_usize(&iv)?;
+                        s.encode_utf16()
+                            .nth(i)
+                            .and_then(|u| char::from_u32(u as u32))
+                            .map(Value::Char)
+                            .ok_or_else(|| RuntimeError::new(line, "charAt 下标越界"))
+                    }
+                    "substring" => {
+                        if args.is_empty() || args.len() > 2 {
+                            return Err(RuntimeError::new(
+                                line,
+                                "substring 需要 1~2 个下标",
+                            ));
+                        }
+                        let a = {
+                            let av = self.eval(&args[0])?;
+                            self.as_usize(&av)?
+                        };
+                        let u: Vec<u16> = s.encode_utf16().collect();
+                        let end = if args.len() == 2 {
+                            let bv = self.eval(&args[1])?;
+                            self.as_usize(&bv)?
+                        } else {
+                            u.len()
+                        };
+                        if a > end || end > u.len() {
+                            return Err(RuntimeError::new(line, "substring 下标越界"));
+                        }
+                        Ok(Value::Str(String::from_utf16_lossy(&u[a..end])))
+                    }
+                    "indexOf" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError::new(line, "indexOf 需要一个子串"));
+                        }
+                        let needle = match self.eval(&args[0])? {
+                            Value::Str(p) => p,
+                            Value::Char(c) => c.to_string(),
+                            _ => return Err(RuntimeError::new(line, "indexOf 需要一个字符串参数")),
+                        };
+                        let hay: Vec<u16> = s.encode_utf16().collect();
+                        let pat: Vec<u16> = needle.encode_utf16().collect();
+                        if pat.is_empty() {
+                            return Ok(Value::Int(0));
+                        }
+                        let found = hay
+                            .windows(pat.len())
+                            .position(|w| w == pat.as_slice())
+                            .map(|i| i as i64)
+                            .unwrap_or(-1);
+                        Ok(Value::Int(found))
+                    }
+                    "replace" => {
+                        if args.len() != 2 {
+                            return Err(RuntimeError::new(
+                                line,
+                                "replace 需要两个参数",
+                            ));
+                        }
+                        let from = match self.eval(&args[0])? {
+                            Value::Str(p) => p,
+                            Value::Char(c) => c.to_string(),
+                            _ => return Err(RuntimeError::new(line, "replace 参数类型不支持")),
+                        };
+                        let to = match self.eval(&args[1])? {
+                            Value::Str(p) => p,
+                            Value::Char(c) => c.to_string(),
+                            _ => return Err(RuntimeError::new(line, "replace 参数类型不支持")),
+                        };
+                        Ok(Value::Str(s.replace(from.as_str(), to.as_str())))
+                    }
+                    "split" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError::new(line, "split 需要一个分隔符"));
+                        }
+                        let sep = match self.eval(&args[0])? {
+                            Value::Str(p) => p,
+                            _ => {
+                                return Err(RuntimeError::new(
+                                    line,
+                                    "split 只支持不含正则元字符的字符串字面量分隔符",
+                                ))
+                            }
+                        };
+                        if sep.is_empty() || sep.chars().any(|c| "\\.^$|?*+()[]{}".contains(c)) {
+                            return Err(RuntimeError::new(
+                                line,
+                                "split 只支持不含正则元字符的字符串字面量分隔符",
+                            ));
+                        }
+                        let mut parts: Vec<Value> = s
+                            .split(sep.as_str())
+                            .map(|p| Value::Str(p.to_string()))
+                            .collect();
+                        // Java 去掉尾部的空串（但整串无匹配时保留单个空串）。
+                        if parts.len() > 1 {
+                            while matches!(parts.last(), Some(Value::Str(p)) if p.is_empty()) {
+                                parts.pop();
+                            }
+                        }
+                        Ok(Value::List(Rc::new(RefCell::new(parts))))
+                    }
                     other => Err(RuntimeError::new(
                         line,
                         format!("String 没有方法 `{}`", other),
@@ -1891,6 +2059,31 @@ impl<'a> Interp<'a> {
                         let k = self.eval(&args[0])?;
                         let found = rc.borrow().get(&map_key(&k)).cloned();
                         Ok(Value::Option(found.map(Box::new)))
+                    }
+                    // 2.3：`putIfAbsent` 返回旧值（缺失为 None），`remove` 返回被移除的值。
+                    "putIfAbsent" => {
+                        if args.len() != 2 {
+                            return Err(RuntimeError::new(line, "putIfAbsent 需要键和值两个参数"));
+                        }
+                        let k = self.eval(&args[0])?;
+                        let v = self.eval_place_take(&args[1])?;
+                        let key = map_key(&k);
+                        let mut m = rc.borrow_mut();
+                        match m.get(&key).cloned() {
+                            Some(old) => Ok(Value::Option(Some(Box::new(old)))),
+                            None => {
+                                m.insert(key, v);
+                                Ok(Value::Option(None))
+                            }
+                        }
+                    }
+                    "remove" => {
+                        if args.len() != 1 {
+                            return Err(RuntimeError::new(line, "remove 需要一个键"));
+                        }
+                        let k = self.eval(&args[0])?;
+                        let removed = rc.borrow_mut().remove(&map_key(&k));
+                        Ok(Value::Option(removed.map(Box::new)))
                     }
                     other => Err(RuntimeError::new(
                         line,
@@ -2261,6 +2454,28 @@ fn stmt_line(s: &Stmt) -> usize {
         | Stmt::Throw { line, .. } => *line,
     }
 }
+
+/// 自然序比较（`sorted()` 用）；仅支持 Java 可比较的基本类型，其余按显示字符串兜底。
+fn values_cmp(a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Double(x), Value::Double(y)) => {
+            x.partial_cmp(y).unwrap_or(Ordering::Equal)
+        }
+        (Value::Int(x), Value::Double(y)) => (*x as f64)
+            .partial_cmp(y)
+            .unwrap_or(Ordering::Equal),
+        (Value::Double(x), Value::Int(y)) => x
+            .partial_cmp(&(*y as f64))
+            .unwrap_or(Ordering::Equal),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        (Value::Char(x), Value::Char(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        _ => a.display().cmp(&b.display()),
+    }
+}
+
 
 /// `==` / `!=` 的比较语义；`null` 用 `Option(None)` 表示，因此 `x == null` 天然成立。
 fn values_equal(a: &Value, b: &Value) -> bool {

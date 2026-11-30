@@ -267,11 +267,12 @@ public void fill(@mut List<Integer> xs) { ... }  // 固定 &mut Vec<i32>
   （`collectList` 按基座类型推断是已知局限）。
 - **二元运算的标量提升**（v1.42 起）：`n + 1.5` → `n as f64 + 1.5`，`n > d` → `n as f64 > d`；
   `int / int` 保持整数除法（Java 语义）。
-- **String 方法映射**（v1.43 起）：`length` / `isEmpty` / `equals` / `startsWith` / `endsWith` /
+- **String 方法映射**（v1.43 起，v2.3 扩展）：`length` / `isEmpty` / `equals` / `startsWith` / `endsWith` /
   `contains` / `toUpperCase` / `toLowerCase` / `trim` / `toString` 按语义等价换名；
   `length()` 生成 `chars().count()`（Java 数字符，Rust `len()` 数字节）。
-  `substring` / `charAt` / `split` / `replace` / `indexOf` **不映射**（Java 与 Rust 语义不同），
-  报 `JR6004` 并提示用 `raw`。
+  `charAt` / `substring` / `indexOf` 按 Java 的 UTF-16 码元语义映射（`encode_utf16()`），
+  `replace` 为字面量全量替换，`split` 仅接受不含正则元字符的非空字面量分隔符并去掉尾部空串；
+  其余 String 方法仍报 `JR6004` 并提示用 `raw`。
 - 不支持实例字段初始化（`static final` 常量除外）、多维数组与 `new T[]{...}` 字面量初始化；泛型支持类 / 方法 / 接口 / 枚举与 `<T extends A & B>` 上界（→ `T: A + B`，`impl` 位置补 `Clone`），`? extends` / `? super` 通配符报 `JR3010`。
 - `switch` 只接受 `enum` / `boolean` 条件；`int`、`String` 的 switch 会报 `JR3019` 并建议改 `if` 链（Rust 的 `match` 要求穷尽）。
 - `throws` 目前生成程序级 `JrustError`，每个异常名对应一个 `String` 载荷分支；`try / catch / finally` 不支持（解析期报 `JR3031`，提示用 `?` 传播、清理交给 `Drop`）。
@@ -280,8 +281,8 @@ public void fill(@mut List<Integer> xs) { ... }  // 固定 &mut Vec<i32>
 - C 风格 `for` 只支持同一 `int`/`long` 计数变量的初始化 + `<` / `<=` / `>` / `>=` + `i++` / `i--` / `i += 1` / `i -= 1`；`i += 2`、多变量初始化、方向不一致等报 `JR2003` 并提示改 `while`，`++` / `--` 作为独立语句仍不支持。
 - 解释器（`jrust run`）支持 `throws` + `?` 的向上传播（throw 直接终止并报「未捕获异常」），但暂不支持 try / catch / finally 与 raw；闭包仅支持迭代器链里的内联写法（`map` / `filter` 的 `x -> ...`），不能当值传递。这些特性走 `jrust build` + cargo 验证。
 - `raw` 块内 rustc 错误可由 `jrust verify` 映射回 `.jrust` 行列（`JR-X2`），并附「raw 块内第 k 行 → 原 .jrust 第 n 行」；`jrust verify` 报告会把 raw 单列为 `raw: N 块 / M 行（原样内联，不计入 jrust 诊断覆盖率）`（`JR-X3`，v1.36）；`raw` 不能嵌套（`JR3027`）。
-- `Map` 只支持 `put` / `get` / `getOrNull` / `size` / `containsKey` / `isEmpty`，不支持 `entrySet` 遍历与 `remove`；`get` 的返回值需要 `Clone`（标量、`String` 可用）。`get` 与 `getOrNull` 在 2.0 起完全等价（都返回 `V?`，键缺失为 `null`、不 panic）。
-- 迭代器链只支持 `stream` / `map` / `filter` / `collectList`；元素必须可 `Clone`（`Box<dyn Trait>` 元素不可）；v2.2 起 `map` 改变元素类型时按闭包返回值推断 `collectList` 元素类型，v1 基线仍按基座类型推断。
+- `Map` 只支持 `put` / `get` / `getOrNull` / `putIfAbsent` / `remove` / `size` / `containsKey` / `isEmpty`，不支持 `entrySet` 遍历；`get` / `remove` / `putIfAbsent` 的返回值需要 `Clone`（标量、`String` 可用）。`get` 与 `getOrNull` 在 2.0 起完全等价（都返回 `V?`，键缺失为 `null`、不 panic）；`remove` / `putIfAbsent` 返回 `V?`（缺失为 `null`）。
+- 迭代器链支持 `stream` / `map` / `filter` / `sorted` / `limit` / `skip` / `collectList` / `count` / `anyMatch` / `allMatch` / `forEach`；元素必须可 `Clone`（`Box<dyn Trait>` 元素不可）；v2.2 起 `map` 改变元素类型时按闭包返回值推断 `collectList` 元素类型，v1 基线仍按基座类型推断。
 - `@shared` 按「类内方法是否写该字段」决定 `Arc<T>` 还是 `Arc<Mutex<T>>`；不能在同一表达式里重复读同一个 `Arc<Mutex<T>>` 字段（两次加锁会死锁），把值先取到局部变量再运算。
 - `synchronized` 只能锁定 `@shared` 可变字段（`synchronized (this.f)`），不支持锁定任意对象；`synchronized` 方法按字段名排序加锁，多个 `@shared` 可变字段时顺序固定以防交叉死锁。
 - `raw` 块不能嵌套（内层 `raw { ... }` 报 `JR3027`）。

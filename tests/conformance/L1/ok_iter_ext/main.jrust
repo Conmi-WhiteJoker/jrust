@@ -1,0 +1,26 @@
+// 迭代器链扩展（JR-E18）：sorted / limit / skip / count / anyMatch / allMatch / forEach。
+public class Main {
+    public static void main(String[] args) {
+        List<Integer> xs = new ArrayList<Integer>();
+        xs.add(3);
+        xs.add(1);
+        xs.add(4);
+        xs.add(1);
+        xs.add(5);
+
+        List<Integer> sorted = xs.stream().sorted().collectList();
+        println(sorted.get(0));
+
+        List<Integer> limited = xs.stream().limit(2).collectList();
+        println(limited.size());
+
+        List<Integer> skipped = xs.stream().skip(3).collectList();
+        println(skipped.size());
+
+        println(xs.stream().count());
+        println(xs.stream().anyMatch(v -> v > 4));
+        println(xs.stream().allMatch(v -> v > 0));
+
+        xs.stream().forEach(v -> println(v));
+    }
+}

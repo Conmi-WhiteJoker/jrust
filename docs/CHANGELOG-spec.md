@@ -1052,3 +1052,24 @@ SPEC-v2 §4 改为「定案」表，V2-A7 🚧 → ✅（7/7）。发布门槛 A
 5. L1 178 → **182**（两个新夹具 + 四条产物断言）。
 
 验收：`./verify.sh` 十一步全绿（快照 123 项、覆盖率 58/58）、rustc 1.85.0 基线通过。
+
+## v2.3 — 2026-11-30
+
+### 集合 / String / 迭代器链能力补全（codegen 与解释器双端对齐）
+
+1. **String 扩展映射**（JR-E21）：`charAt` / `substring` / `indexOf` / `replace` / `split`。
+   前三者按 Java 的 UTF-16 码元语义实现（`encode_utf16()`），下标与计数不再按字符或字节；
+   `replace` 为字面量全量替换；`split` 仅接受不含正则元字符（`\.^$|?*+()[]{}`）的非空字面量
+   分隔符，并按 Java 规则去掉尾部空串，其余情况仍报 `JR6004`。
+2. **Map 扩展 API**：新增 `remove`（返回 `V?`）与 `putIfAbsent`（缺失时插入并返回 `null`，
+   已存在时返回旧值且不覆盖），与 `get` / `getOrNull` 一样返回 `Option<V>`；
+   `infer_type` 将三者统一推断为 `Nullable(V)`，语句位置丢弃返回值时生成 `let _ = ...;` 以过 `-D warnings`。
+3. **迭代器链扩展**（JR-E18）：新增 `sorted`（物化 `Vec` 后 `sort`）、`limit`（→ `take`）、
+   `skip`、`count`（→ `i64`）、`anyMatch` / `allMatch`（→ `any` / `all`）、`forEach`（→ `for_each`）。
+   `filter` 谓词接收 `&Item`，生成时先克隆再交给 Java 值语义闭包；`anyMatch` / `allMatch` / `forEach`
+   接收 owned 元素，直接透传。
+4. `jrust run`（解释器）同步实现上述 String / Map / List 链方法，保证解释执行与编译产物输出一致。
+5. 夹具：新增 `ok_string_ext` / `ok_map_ext` / `ok_iter_ext`；`neg_string_unknown` 改用仍未支持的
+   `matches`，`neg_iter_unknown` 改用 `distinct`，继续锁定 `JR6004` / `JR3017`。
+
+验收：`./verify.sh` 十一步全绿（L1 189 通过 / 0 失败、快照 128 项、解释对拍 15 + 43、L3/L4 通过）。

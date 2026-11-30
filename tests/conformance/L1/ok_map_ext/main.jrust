@@ -1,0 +1,51 @@
+// Map 扩展 API：remove / putIfAbsent 均返回 V?（键不存在为 null）。
+public class Main {
+    public static void main(String[] args) {
+        Map<String, Integer> m = new HashMap<>();
+        m.put("a", 1);
+
+        // remove 返回被删除的旧值。
+        Integer? removed = m.remove("a");
+        if (removed != null) {
+            int v = removed;
+            println(v);
+        } else {
+            println(-1);
+        }
+
+        // 重复 remove 拿到 null。
+        Integer? again = m.remove("a");
+        if (again != null) {
+            int v = again;
+            println(v);
+        } else {
+            println(-1);
+        }
+
+        // putIfAbsent：缺失时插入并返回 null。
+        Integer? prev = m.putIfAbsent("b", 2);
+        if (prev != null) {
+            int v = prev;
+            println(v);
+        } else {
+            println(-2);
+        }
+
+        // putIfAbsent：已存在时返回旧值，且不覆盖。
+        Integer? keep = m.putIfAbsent("b", 99);
+        if (keep != null) {
+            int v = keep;
+            println(v);
+        }
+
+        // 语句位置直接丢弃返回值也要能过 -D warnings。
+        m.putIfAbsent("c", 3);
+
+        println(m.size());
+        Integer? b = m.get("b");
+        if (b != null) {
+            int v = b;
+            println(v);
+        }
+    }
+}
