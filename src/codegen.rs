@@ -1537,6 +1537,14 @@ impl<'a> Codegen<'a> {
                     }
                     // 只处理「接收者类型能解析到本工程源码」的情况。
                     // 内置类型（String / List / Map / Set / 数组）走白名单检查（阶段 D）。
+                    // 字符串字面量接收者（`"x".substring()`）与 String 变量共享白名单。
+                    let literal_string = matches!(strip_parens_expr(r), Expr::Str(_));
+                    if literal_string {
+                        if !builtin_method_known("String", name) {
+                            bad.push((line, "String".to_string(), name.clone()));
+                        }
+                        return;
+                    }
                     if let Some(rt) = self.infer_type(r, env) {
                         if let Some(kind) = builtin_kind(&rt) {
                             if !builtin_method_known(kind, name) {
@@ -3820,7 +3828,14 @@ impl<'a> Codegen<'a> {
                 recv: Some(inner),
                 name,
                 ..
-            } => name == "stream" || Self::is_iter_step(name) || Self::is_iter_chain(inner),
+            } => {
+                // `collectList()` 是迭代器链的**终点**：它返回普通 `List`，
+                // 其后的 `.get()` / `.size()` 应走普通 List 方法，不再算链上步骤。
+                if name == "collectList" {
+                    return false;
+                }
+                name == "stream" || Self::is_iter_step(name) || Self::is_iter_chain(inner)
+            }
             _ => false,
         }
     }
@@ -3834,6 +3849,51 @@ impl<'a> Codegen<'a> {
             e = inner;
         }
         e
+    }
+
+    /// 推断迭代器链 `collectList()` 的元素类型（v2.2 / JR-E18 修订）。
+    ///
+    /// 沿 chain 从外到内找第一个 `map(call, [closure])`，把闭包参数类型绑定为
+    /// 基座元素类型后推断 body 的类型；找不到 `map` 时返回基座元素类型
+    ///（`filter` 不改变元素类型）。这修复了「`map` 改变元素类型时仍按基座推断」的局限。
+    fn infer_iter_elem(&self, chain: &Expr, env: &Env) -> Option<Type> {
+        let base_elem = match self.infer_type(Self::chain_base(chain), env)? {
+            Type::List(inner) | Type::Array(inner) => *inner,
+            _ => return None,
+        };
+        // 从最外层调用往里找 map。
+        let mut cur = chain;
+        while let Expr::Call { recv, name, args } = cur {
+            if name == "map" {
+                if let Some(Expr::Closure { params, body }) = args.first().map(|a| strip_parens_expr(a)) {
+                    let mut cenv = Env::new(Type::Void);
+                    cenv.self_class = env.self_class.clone();
+                    // 外层可见变量也带上（闭包可捕获），只复制类型信息。
+                    for name in env.vars.visible_names() {
+                        if let Some(t) = env.vars.lookup(&name) {
+                            cenv.vars.declare(name, t.clone());
+                        }
+                    }
+                    for p in params {
+                        cenv.vars.declare(p.name.clone(), p.ty.clone().unwrap_or(base_elem.clone()));
+                    }
+                    // 闭包 body 若是字符串拼接（`"n" + x`），产物是 format!，
+                    // 结果一定是 String。`infer_type` 当前不处理 Binary，
+                    // 这里补一条针对性规则；其余情况走常规类型推断。
+                    if let Expr::Binary { op: BinOp::Add, lhs, rhs } = strip_parens_expr(body) {
+                        if self.expr_is_stringy(lhs, &cenv) || self.expr_is_stringy(rhs, &cenv) {
+                            return Some(Type::String);
+                        }
+                    }
+                    return self.infer_type(body, &cenv).or(Some(base_elem));
+                }
+            }
+            match recv {
+                Some(r) => cur = r,
+                None => break,
+            }
+        }
+        Some(base_elem)
     }
 
     /// 生成迭代器链的一步（JR-E18）：`map` / `filter` 透传，`collectList` 收集成 `Vec`。
@@ -4243,7 +4303,12 @@ impl<'a> Codegen<'a> {
             return format!("{}[{}]", r, arg_strs[0]);
         }
 
-        let is_string = matches!(recv_ty, Some(Type::String));
+        // 字符串字面量接收者（`"".isEmpty()`）没有静态类型（infer_type 返回 None），
+        // 但语义上就是 `&str`，应与 `String` 变量共享同一套方法映射。
+        let is_string = matches!(recv_ty, Some(Type::String))
+            || recv
+                .as_deref()
+                .is_some_and(|r| matches!(strip_parens_expr(r), Expr::Str(_)));
         // String 方法的 Java → Rust 映射（阶段 D / JR-E21）。
         //
         // **只做语义等价的映射**（JR-G4：不得静默改变语义）：
@@ -4510,10 +4575,10 @@ impl<'a> Codegen<'a> {
                 // 迭代器链 `…collectList()` → List<元素类型>（JR-E18）
                 if name == "collectList" {
                     if let Some(r) = recv.as_deref() {
-                        if let Some(Type::List(inner)) =
-                            self.infer_type(Self::chain_base(r), env)
-                        {
-                            return Some(Type::List(inner));
+                        // v2.2：元素类型优先取链上最后一个 `map` 的闭包返回类型；
+                        // 没有 `map`（只有 filter）时才沿用基座集合元素类型。
+                        if let Some(elem) = self.infer_iter_elem(r, env) {
+                            return Some(Type::List(Box::new(elem)));
                         }
                     }
                     return None;

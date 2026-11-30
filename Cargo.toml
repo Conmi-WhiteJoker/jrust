@@ -1,6 +1,6 @@
 [package]
 name = "jrust"
-version = "0.1.0"
+version = "2.0.1"
 edition = "2021"
 # examples/ 是独立的 cargo 工程集合（examples/Cargo.toml 里的 workspace），
 # 不是本 crate 的 Cargo example；不关掉会让 `cargo test` / `--all-targets` 误把

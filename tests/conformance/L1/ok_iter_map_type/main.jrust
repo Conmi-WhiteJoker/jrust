@@ -1,0 +1,11 @@
+/// 迭代器链元素类型推断（v2.2）：`map` 改变元素类型后，
+/// 后续 `collectList().get()` 能拿到正确类型。
+public class Main {
+    public static void main(String[] args) {
+        List<Integer> xs = new ArrayList<>();
+        xs.add(1);
+        List<String> ys = xs.stream().map(x -> "n" + x).collectList();
+        String s = ys.get(0);
+        println(s);
+    }
+}

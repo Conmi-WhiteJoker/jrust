@@ -1,0 +1,9 @@
+/// 字符串字面量接收者参与方法映射（v2.2）：`"".isEmpty()` → `is_empty()`。
+public class Main {
+    public static void main(String[] args) {
+        println("".isEmpty());
+        println("hello".length());
+        println("  x  ".trim());
+        println("HELLO".toLowerCase());
+    }
+}

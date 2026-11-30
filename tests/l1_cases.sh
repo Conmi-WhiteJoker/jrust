@@ -1115,7 +1115,12 @@ run_build_has ok_string_methods 's.trim().contains("ell")'
 run_build_has ok_string_methods 's.trim().eq("Hello")'
 run_build_lacks ok_string_methods 's.trim().toLowerCase()'
 run_build_lacks ok_string_methods 's.trim().isEmpty()'
-run_build_lacks ok_string_methods '.len()' 
+run_build_lacks ok_string_methods '.len()'
+# v2.2：字符串字面量方法映射 + 迭代器 map 改类型后的元素推断。
+run_build_has ok_literal_methods '"".is_empty()'
+run_build_has ok_literal_methods '"hello".chars().count()'
+run_build_has ok_iter_map_type 'let ys: Vec<String>'
+run_build_has ok_iter_map_type 'let s: String =' 
 run_neg neg_return_this JR4003 "静态工厂" 11
 run_neg neg_conflict JR4001 "所有权已经移走" 18
 run_neg neg_borrow_field JR3011 "无法统一" 18
