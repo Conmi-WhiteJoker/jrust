@@ -143,7 +143,7 @@
 - **JR-E15** 集合方法映射：`list.add` → `push`、`list.size` → `len`、`list.get(i)` → `v[i]`、`list.isEmpty` → `is_empty`；`map.put/get/size/containsKey/isEmpty` 见附录 A。`v[i]` 借出元素位置，**owned 上下文**（`String s = xs.get(0)`）按元素类型补 `.to_string()` / `.clone()`，Copy 标量不补（✅ v1.25）。
 - **JR-E16** `map.get(k)` **v1.48 起已切换为 `Option<V>`**（产物 `get(&k).cloned()`，键缺失为 `None`、不再 panic），与 `getOrNull` 完全等价。旧行为 `.cloned().unwrap()` 已删除。注意：`T?` 赋给非可空 `T` 仍需显式判空（见 JR-T1），未判空报 `JR6007`。
 - **JR-E17** 闭包（✅ 转译）：`(a, b) -> expr` → `|a, b| expr`；作为实参使用；参数可带类型标注。闭包体目前只支持单个表达式。
-- **JR-E18** 迭代器链（✅）：`list.stream().map(...).filter(...).collectList()` → `iter().cloned().map().filter().collect::<Vec<_>>()`；只允许白名单方法（`stream` / `map` / `filter` / `collectList`），未知方法报 `JR3017`。`cloned()` 保证按值处理元素（否则 `filter` 里是 `&&T`、`collect` 得到 `Vec<&T>`）；`collectList()` 的元素类型沿用基座集合，`map` 改变元素类型的情况 v1 不推断。
+- **JR-E18** 迭代器链（✅）：`list.stream().map(...).filter(...).collectList()` → `iter().cloned().map().filter().collect::<Vec<_>>()`；只允许白名单方法（`stream` / `map` / `filter` / `collectList`），未知方法报 `JR3017`。`cloned()` 保证按值处理元素（否则 `filter` 里是 `&&T`、`collect` 得到 `Vec<&T>`）；`collectList()` 的元素类型沿用基座集合，`map` 改变元素类型的情况 v1 不推断（v2.2 起已支持，见 SPEC-v2 JR-T15）。
 - **JR-E19** `?` 传播（✅）：`v = f()?;` 仅允许出现在声明了 `throws` 的函数内，否则 `JR3018`。
 - **JR-E20** `match`：.jrust 不新增 `match` 关键字，统一由 `switch` 映射（§8.7）。
 

@@ -147,7 +147,7 @@ CI：GitHub Actions 在 rustc `1.85.0`（基线）与最新 `stable` 上跑构�
 | `int[] a = new int[n]` | `let mut a: Vec<i32> = vec![0; (n) as usize];` | 元素只支持标量 / `String`（默认值 `0` / `0.0` / `false` / `String::new()`）；`a.size()` / `a[i]` / 增强 for 与 `List` 一致；`new Foo[n]` 报 `JR3014` | [L1 用例](tests/conformance/L1/ok_newarray/main.jrust) |
 | `list.add(x)` / `list.size()` | `push(x)` / `len()` | | [VecImport](examples/VecImport/main.jrust) |
 | `for (T x : list)` | `for x in &list` | 借用而不是移动；可变遍历写 `for (T x : list.mutable())` → `for x in list.iter_mut()`（仅 `List<T>`/`T[]`，`Set` 报 `JR3028`） | [VecImport](examples/VecImport/main.jrust) |
-| `list.stream().map(..).filter(..).collectList()` | `list.iter().cloned().map(..).filter(..).collect::<Vec<_>>()` | 白名单 `stream` / `map` / `filter` / `collectList`，其它方法报 `JR3017`；`cloned()` 保证按值处理元素；`collectList` 元素类型沿用基座集合 | [L1 用例](tests/conformance/L1/ok_iter_chain/main.jrust) |
+| `list.stream().map(..).filter(..).collectList()` | `list.iter().cloned().map(..).filter(..).collect::<Vec<_>>()` | 白名单 `stream` / `map` / `filter` / `collectList`，其它方法报 `JR3017`；`cloned()` 保证按值处理元素；v2.2 起 `map` 改变元素类型时按闭包返回值推断 `collectList` 元素类型（[v2 用例](tests/conformance/L1/ok_iter_map_type/main.jrust)），v1 基线仍沿用基座集合 | [L1 用例](tests/conformance/L1/ok_iter_chain/main.jrust) |
 | `for (int i = 0; i < n; i++)` | `for i in 0..n` | 只支持同一个 `int`/`long` 计数变量的初始化 + `<` / `<=` / `>` / `>=` + `i++` / `i--` / `i += 1` / `i -= 1`；其它形状报 `JR2003` 并提示改 `while` | [L1 用例](tests/conformance/L1/ok_cfor/main.jrust) |
 | `Map<K, V>` / `HashMap<K, V>` | `HashMap<K, V>` | 自动补 `use std::collections::HashMap;`；`Integer`/`Long`/`Double`/`Boolean`/`Character` 按对应标量处理 | [MapDemo](examples/MapDemo/main.jrust) |
 | `new HashMap<>()` | `HashMap::new()` | 无参构造 | [MapDemo](examples/MapDemo/main.jrust) |
@@ -281,7 +281,7 @@ public void fill(@mut List<Integer> xs) { ... }  // 固定 &mut Vec<i32>
 - 解释器（`jrust run`）支持 `throws` + `?` 的向上传播（throw 直接终止并报「未捕获异常」），但暂不支持 try / catch / finally 与 raw；闭包仅支持迭代器链里的内联写法（`map` / `filter` 的 `x -> ...`），不能当值传递。这些特性走 `jrust build` + cargo 验证。
 - `raw` 块内 rustc 错误可由 `jrust verify` 映射回 `.jrust` 行列（`JR-X2`），并附「raw 块内第 k 行 → 原 .jrust 第 n 行」；`jrust verify` 报告会把 raw 单列为 `raw: N 块 / M 行（原样内联，不计入 jrust 诊断覆盖率）`（`JR-X3`，v1.36）；`raw` 不能嵌套（`JR3027`）。
 - `Map` 只支持 `put` / `get` / `getOrNull` / `size` / `containsKey` / `isEmpty`，不支持 `entrySet` 遍历与 `remove`；`get` 的返回值需要 `Clone`（标量、`String` 可用）。`get` 与 `getOrNull` 在 2.0 起完全等价（都返回 `V?`，键缺失为 `null`、不 panic）。
-- 迭代器链只支持 `stream` / `map` / `filter` / `collectList`；元素必须可 `Clone`（`Box<dyn Trait>` 元素不可），`map` 改变元素类型时 `collectList` 仍按基座类型推断。
+- 迭代器链只支持 `stream` / `map` / `filter` / `collectList`；元素必须可 `Clone`（`Box<dyn Trait>` 元素不可）；v2.2 起 `map` 改变元素类型时按闭包返回值推断 `collectList` 元素类型，v1 基线仍按基座类型推断。
 - `@shared` 按「类内方法是否写该字段」决定 `Arc<T>` 还是 `Arc<Mutex<T>>`；不能在同一表达式里重复读同一个 `Arc<Mutex<T>>` 字段（两次加锁会死锁），把值先取到局部变量再运算。
 - `synchronized` 只能锁定 `@shared` 可变字段（`synchronized (this.f)`），不支持锁定任意对象；`synchronized` 方法按字段名排序加锁，多个 `@shared` 可变字段时顺序固定以防交叉死锁。
 - `raw` 块不能嵌套（内层 `raw { ... }` 报 `JR3027`）。
